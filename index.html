@@ -3637,7 +3637,7 @@
           <div>
             <h2 class="text-xl font-extrabold">Asisten keuangan pintar</h2>
             <p class="text-xs text-slate-500">
-              Dianalisis otomatis dari data bulan berjalan
+              Dianalisis otomatis dari data Transaksi, Anggaran, dan Target
             </p>
           </div>
           <div class="grid lg:grid-cols-3 gap-4">
@@ -3659,6 +3659,38 @@
               <h3 class="font-bold mb-3">Peringatan</h3>
               <div id="pAlerts" class="space-y-2"></div>
             </div>
+          </div>
+          <div class="grid lg:grid-cols-2 gap-4">
+            <div class="card">
+              <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <h3 class="font-bold">Tabungan aktual & rekomendasi</h3>
+                <span
+                  id="pTabunganBadge"
+                  class="text-xs font-bold px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-600"
+                ></span>
+              </div>
+              <div id="pTabungan" class="space-y-3"></div>
+            </div>
+            <div class="card">
+              <h3 class="font-bold mb-3">Apresiasi & pencapaian</h3>
+              <div id="pPraises" class="space-y-2"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 class="font-bold">Evaluasi 3 pos utama</h3>
+                <p class="text-xs text-slate-400">
+                  Pemisahan bulan berjalan: Kebutuhan, Keinginan, dan Tujuan Finansial (Target)
+                </p>
+              </div>
+              <span
+                id="pPosBasis"
+                class="text-[11px] font-semibold text-slate-500"
+              ></span>
+            </div>
+            <div id="pPos3" class="grid md:grid-cols-3 gap-3"></div>
+            <div id="pPosExtra" class="mt-3"></div>
           </div>
           <div class="grid lg:grid-cols-2 gap-4">
             <div class="card">
@@ -4187,6 +4219,8 @@
                     list="dlKat"
                     class="inp"
                     placeholder="Makanan"
+                    oninput="onEditKatInput_(this.value, false)"
+                    onchange="onEditKatInput_(this.value, true)"
                   />
                 </div>
               </div>
@@ -5598,7 +5632,22 @@
             keterangan: String(t.keterangan || ""),
           }));
           out.trx.sort((a, b) => b.tanggal.localeCompare(a.tanggal));
-          out.kategori = d.kategori || [];
+          const katSeen = new Set();
+          out.kategori = (d.kategori || [])
+            .map((k) => ({
+              id: k && k.id != null ? k.id : "",
+              nama: String((k && k.nama) || "").trim(),
+              tipe: /masuk|income|kredit/i.test(String((k && k.tipe) || ""))
+                ? "Pemasukan"
+                : "Pengeluaran",
+            }))
+            .filter((k) => {
+              if (!k.nama) return false;
+              const low = k.nama.toLowerCase();
+              if (katSeen.has(low)) return false;
+              katSeen.add(low);
+              return true;
+            });
           out.anggaran = d.anggaran || [];
           out.target = d.target || [];
           out.settings = d.settings || {};
@@ -6106,6 +6155,21 @@
             confirmButtonText: "Terapkan",
             cancelButtonText: "Batal",
             confirmButtonColor: "#4F46E5",
+            didOpen: () => {
+              const bKat = document.getElementById("bKat");
+              if (!bKat) return;
+              const syncBulkJenis = (commit) => {
+                const matched = findKategoriByName_(bKat.value);
+                if (!matched) return;
+                const radio = document.querySelector(
+                  `input[name=bulkJenis][value="${matched.tipe}"]`,
+                );
+                if (radio) radio.checked = true;
+                if (commit) bKat.value = matched.nama;
+              };
+              bKat.addEventListener("input", () => syncBulkJenis(false));
+              bKat.addEventListener("change", () => syncBulkJenis(true));
+            },
             preConfirm: () => ({
               jenis: document.querySelector("input[name=bulkJenis]:checked")
                 .value,
@@ -6242,8 +6306,9 @@
     <h2>Pemasukan per kategori</h2>${catT("Pemasukan")}
     ${bud}
     <h2>Skor kesehatan keuangan: ${R.score}/100 (${lb[0]})</h2>
-    <p class="m">Peringatan dan saran dihitung dari kondisi bulan berjalan.</p>
+    <p class="m">Tabungan aktual: <b>${rp(R.tabungan.aktual)}</b> (Setor ${rp(R.tabungan.totalMenabung)} - Ambil ${rp(R.tabungan.totalAmbil)}) · Kebutuhan bulan ini: <b>${rp(R.pos3.kebutuhan.total)}</b> · Keinginan bulan ini: <b>${rp(R.pos3.keinginan.total)}</b></p>
     <h2>Peringatan</h2><ul>${li(R.A.map((a) => a.t))}</ul>
+    <h2>Apresiasi & pencapaian</h2><ul>${li(R.P)}</ul>
     <h2>Saran</h2><ul>${li(R.T)}</ul>
     <h2>Daftar transaksi (${r.length})</h2>
     <table><thead><tr><th>Tanggal</th><th>Transaksi</th><th>Kategori</th><th>Jenis</th><th class="r">Nominal</th><th>Catatan</th></tr></thead><tbody>
@@ -6255,12 +6320,40 @@
           });
           setTimeout(() => window.print(), 500);
         }
+        function getKategoriMap_() {
+          const map = new Map();
+          (S.data.kategori || []).forEach((k) => {
+            const nama = String((k && k.nama) || "").trim();
+            if (!nama) return;
+            const tipe = k.tipe === "Pemasukan" ? "Pemasukan" : "Pengeluaran";
+            const low = nama.toLowerCase();
+            if (!map.has(low)) map.set(low, { nama, tipe });
+          });
+          return map;
+        }
+        function findKategoriByName_(name) {
+          const low = String(name || "")
+            .trim()
+            .replace(/\s+/g, " ")
+            .toLowerCase();
+          if (!low) return null;
+          return getKategoriMap_().get(low) || null;
+        }
         function renderKategori() {
-          $("dlKat").innerHTML = [
-            ...new Set(S.data.kategori.map((k) => k.nama)),
-          ]
-            .map((n) => `<option value="${esc(n)}">`)
+          const list = [...getKategoriMap_().values()];
+          $("dlKat").innerHTML = list
+            .map(
+              (k) => `<option value="${esc(k.nama)}">${esc(k.tipe)}</option>`,
+            )
             .join("");
+          if (
+            $("mVoice") &&
+            !$("mVoice").classList.contains("hidden") &&
+            typeof Vst !== "undefined" &&
+            Array.isArray(Vst.items)
+          ) {
+            Vst.items.forEach((_, i) => voiceHint_(i));
+          }
         }
 
         /* ---------- Form CRUD transaksi ---------- */
@@ -6272,6 +6365,50 @@
                 `<button onclick="setJenis('${x}')" class="py-2.5 rounded-2xl text-sm font-bold ${x === j ? (j === "Pemasukan" ? "bg-emerald-500" : "bg-rose-500") + " text-white" : "bg-slate-100 text-slate-500"}">${x}</button>`,
             )
             .join("");
+        }
+        function updateJenisBtnPair_(outEl, inEl, jenis) {
+          const base = "py-2 rounded-xl text-xs font-bold ";
+          if (outEl)
+            outEl.className =
+              base +
+              (jenis === "Pengeluaran"
+                ? "bg-rose-500 text-white"
+                : "bg-slate-100 text-slate-500");
+          if (inEl)
+            inEl.className =
+              base +
+              (jenis === "Pemasukan"
+                ? "bg-emerald-500 text-white"
+                : "bg-slate-100 text-slate-500");
+        }
+        function onEditKatInput_(val, commit) {
+          const matched = findKategoriByName_(val);
+          if (!matched) return;
+          if (S.jf !== matched.tipe) setJenis(matched.tipe);
+          if (commit && $("fKat")) $("fKat").value = matched.nama;
+        }
+        function updateMultiJenisUi_(i) {
+          if (!multiData[i]) return;
+          updateJenisBtnPair_(
+            $("mJenisOut_" + i),
+            $("mJenisIn_" + i),
+            multiData[i].jenis,
+          );
+        }
+        function onMultiKatInput_(i, val, commit) {
+          if (!multiData[i]) return;
+          multiData[i].kategori = val;
+          const matched = findKategoriByName_(val);
+          if (matched) {
+            if (multiData[i].jenis !== matched.tipe) {
+              multiData[i].jenis = matched.tipe;
+              updateMultiJenisUi_(i);
+            }
+            if (commit) {
+              multiData[i].kategori = matched.nama;
+              if ($("mKat_" + i)) $("mKat_" + i).value = matched.nama;
+            }
+          }
         }
 
         /** Baris kosong untuk mode tambah banyak data. */
@@ -6364,13 +6501,13 @@
         ${multiData.length > 1 ? `<button type="button" onclick="hapusEntry(${i})" class="text-xs font-semibold text-rose-500">Hapus</button>` : ""}
       </div>
       <div class="grid grid-cols-2 gap-2">
-        <button type="button" onclick="setMultiJenis(${i},'Pengeluaran')" class="py-2 rounded-xl text-xs font-bold ${e.jenis === "Pengeluaran" ? "bg-rose-500 text-white" : "bg-slate-100 text-slate-500"}">Pengeluaran</button>
-        <button type="button" onclick="setMultiJenis(${i},'Pemasukan')" class="py-2 rounded-xl text-xs font-bold ${e.jenis === "Pemasukan" ? "bg-emerald-500 text-white" : "bg-slate-100 text-slate-500"}">Pemasukan</button>
+        <button id="mJenisOut_${i}" type="button" onclick="setMultiJenis(${i},'Pengeluaran')" class="py-2 rounded-xl text-xs font-bold ${e.jenis === "Pengeluaran" ? "bg-rose-500 text-white" : "bg-slate-100 text-slate-500"}">Pengeluaran</button>
+        <button id="mJenisIn_${i}" type="button" onclick="setMultiJenis(${i},'Pemasukan')" class="py-2 rounded-xl text-xs font-bold ${e.jenis === "Pemasukan" ? "bg-emerald-500 text-white" : "bg-slate-100 text-slate-500"}">Pemasukan</button>
       </div>
       <input id="mNama_${i}" class="inp" placeholder="Nama transaksi" value="${esc(e.nama)}" oninput="multiData[${i}].nama=this.value">
       <div class="grid grid-cols-2 gap-2">
         <input id="mNom_${i}" type="number" inputmode="numeric" class="inp" placeholder="Nominal (Rp)" value="${esc(e.nominal)}" oninput="multiData[${i}].nominal=this.value">
-        <input id="mKat_${i}" list="dlKat" class="inp" placeholder="Kategori" value="${esc(e.kategori)}" oninput="multiData[${i}].kategori=this.value">
+        <input id="mKat_${i}" list="dlKat" class="inp" placeholder="Kategori" value="${esc(e.kategori)}" oninput="onMultiKatInput_(${i},this.value,false)" onchange="onMultiKatInput_(${i},this.value,true)">
       </div>
       <input id="mTgl_${i}" type="datetime-local" class="inp" value="${esc(e.tanggal)}" oninput="multiData[${i}].tanggal=this.value">
       <input id="mKet_${i}" class="inp" placeholder="Catatan (opsional)" value="${esc(e.keterangan)}" oninput="multiData[${i}].keterangan=this.value">
@@ -6596,11 +6733,64 @@
           "Sabtu",
         ];
 
+        function openSavingForm_(nominal) {
+          openForm();
+          const nom = Math.max(0, Math.round(Number(nominal) || 0));
+          const katReg = findKategoriByName_("Menabung");
+          multiData = [
+            Object.assign(blankEntry(), {
+              jenis: katReg ? katReg.tipe : "Pengeluaran",
+              nama: "Menabung rutin",
+              nominal: nom > 0 ? nom : "",
+              kategori: katReg ? katReg.nama : "Menabung",
+              keterangan: "Setoran tabungan dari rekomendasi asisten",
+            }),
+          ];
+          $("fJumlah").value = 1;
+          renderMulti();
+          updateListFloat();
+        }
+
+        function classifyPos_(kategori) {
+          const k = String(kategori || "")
+            .trim()
+            .toLowerCase();
+          if (
+            /^(menabung|tabungan|nabung|investasi|dana darurat|reksadana|saham|emas|deposito|setor target)$/.test(
+              k,
+            )
+          ) {
+            return "tujuan";
+          }
+          if (
+            /kebutuhan|pokok|pangan|sembako|beras|lauk|sayur|buah|tagihan|listrik|pln|pdam|air|gas|sewa|kos|kontrakan|tempat tinggal|rumah|motor|bensin|bbm|solar|servis|oli|transport|ojek|ojol|gojek|grab|angkot|bus|kereta|parkir|tol|internet|wifi|pulsa|kuota|utang|hutang|cicilan|kredit|pinjaman|kesehatan|obat|dokter|klinik|rumah sakit|bpjs|asuransi|pendidikan|sekolah|kuliah|spp|buku|kerja|makan|minum|sarapan|berobat|pajak/.test(
+              k,
+            )
+          ) {
+            return "kebutuhan";
+          }
+          if (
+            /hiburan|cemilan|ngemil|jajan|snack|belanja|shopping|mall|shopee|tokopedia|lazada|baju|celana|sepatu|tas|fashion|aksesoris|gym|fitness|olahraga|perawatan|skincare|kosmetik|salon|barber|potong rambut|top-?up|game|voucher|nonton|bioskop|film|netflix|spotify|youtube|langganan|wisata|liburan|travel|rekreasi|konser|karaoke|hobi|nongkrong|kopi|cafe|kafe/.test(
+              k,
+            )
+          ) {
+            return "keinginan";
+          }
+          return "lainnya";
+        }
+
+        function roundSaran_(n) {
+          if (!(n > 0)) return 0;
+          if (n >= 50000) return Math.round(n / 5000) * 5000;
+          if (n >= 5000) return Math.round(n / 1000) * 1000;
+          return Math.round(n);
+        }
+
         function analyze() {
           const all = S.data.trx,
             now = new Date(),
             ym = ymd(now).slice(0, 7),
-            dn = now.getDate();
+            dn = Math.max(1, now.getDate());
           const dim = new Date(
             now.getFullYear(),
             now.getMonth() + 1,
@@ -6614,47 +6804,179 @@
           const inc = sum(M, "Pemasukan"),
             out = sum(M, "Pengeluaran"),
             saldo = sum(all, "Pemasukan") - sum(all, "Pengeluaran");
-          const proj = (out / dn) * dim,
-            rate = inc ? ((inc - out) / inc) * 100 : 0;
+
+          /* --- 1) Tabungan aktual (Menabung - Ambil Tabungan) --- */
+          const isMenabung = (t) =>
+            String(t.kategori || "")
+              .trim()
+              .toLowerCase() === "menabung";
+          const isAmbil = (t) =>
+            String(t.kategori || "")
+              .trim()
+              .toLowerCase() === "ambil tabungan";
+
+          const menabungAllTrx = all.filter(isMenabung);
+          const ambilAllTrx = all.filter(isAmbil);
+          const totalMenabung = menabungAllTrx.reduce((s, t) => s + t.nominal, 0);
+          const totalAmbilTabungan = ambilAllTrx.reduce(
+            (s, t) => s + t.nominal,
+            0,
+          );
+          const tabunganAktual = totalMenabung - totalAmbilTabungan;
+          const menabungMonths = new Set(
+            menabungAllTrx.map((t) => t.tanggal.slice(0, 7)),
+          ).size;
+
+          const menabungBulanTrx = M.filter(isMenabung);
+          const menabungBulanIni = menabungBulanTrx.reduce(
+            (s, t) => s + t.nominal,
+            0,
+          );
+          const ambilTabunganBulanIni = M.filter(isAmbil).reduce(
+            (s, t) => s + t.nominal,
+            0,
+          );
+          const tabunganBulanIni = menabungBulanIni - ambilTabunganBulanIni;
+
+          const incReal = Math.max(0, inc - ambilTabunganBulanIni);
+          const outKonsumsi = Math.max(0, out - menabungBulanIni);
+          const selisihBulanIni = inc - out;
+          const proj = (outKonsumsi / dn) * dim;
+          const rate = inc ? ((inc - out) / inc) * 100 : 0;
+          const rateAktual =
+            incReal > 0
+              ? (tabunganBulanIni / incReal) * 100
+              : inc > 0
+                ? rate
+                : 0;
+          const effectiveRate =
+            incReal > 0
+              ? Math.max(
+                  rateAktual,
+                  ((incReal - outKonsumsi) / incReal) * 100,
+                )
+              : Math.max(0, rate);
+
           const A = [],
             T = [],
-            add = (lv, t) => A.push({ lv, t });
+            P_PRAISE = [],
+            add = (lv, t) => A.push({ lv, t }),
+            addPraise = (t) => P_PRAISE.push(t);
           const ap = G("ALERT_BUDGET_PCT"),
             bt = G("BUDGET_TOTAL"),
             tg = G("TARGET_TABUNGAN"),
-            dd = G("DANA_DARURAT_BULAN");
+            dd = G("DANA_DARURAT_BULAN"),
+            minSaldo = G("MIN_SALDO_WARNING");
 
-          if (saldo < G("MIN_SALDO_WARNING"))
+          /* --- 2) Pemisahan 3 pos utama (Bulan berjalan + Target) --- */
+          let kebutuhanOut = 0,
+            keinginanOut = 0,
+            lainnyaOut = 0;
+          const kebutuhanMap = {},
+            keinginanMap = {},
+            lainnyaMap = {};
+          M.filter((t) => t.jenis === "Pengeluaran").forEach((t) => {
+            const pos = classifyPos_(t.kategori);
+            if (pos === "tujuan") return;
+            if (pos === "kebutuhan") {
+              kebutuhanOut += t.nominal;
+              kebutuhanMap[t.kategori] =
+                (kebutuhanMap[t.kategori] || 0) + t.nominal;
+            } else if (pos === "keinginan") {
+              keinginanOut += t.nominal;
+              keinginanMap[t.kategori] =
+                (keinginanMap[t.kategori] || 0) + t.nominal;
+            } else {
+              lainnyaOut += t.nominal;
+              lainnyaMap[t.kategori] = (lainnyaMap[t.kategori] || 0) + t.nominal;
+            }
+          });
+          const sortMap = (m) =>
+            Object.entries(m).sort((a, b) => b[1] - a[1]);
+          const kebutuhanCats = sortMap(kebutuhanMap);
+          const keinginanCats = sortMap(keinginanMap);
+          const lainnyaCats = sortMap(lainnyaMap);
+
+          const basis =
+            incReal > 0
+              ? incReal
+              : outKonsumsi + Math.max(0, tabunganBulanIni);
+          const basisLabel =
+            incReal > 0 ? "pemasukan bulan ini" : "total alokasi bulan ini";
+          const kebutuhanPct = basis > 0 ? (kebutuhanOut / basis) * 100 : 0;
+          const keinginanPct = basis > 0 ? (keinginanOut / basis) * 100 : 0;
+          const tujuanPct =
+            basis > 0 ? (Math.max(0, tabunganBulanIni) / basis) * 100 : 0;
+
+          /* --- 3) Saran nominal menabung berdasarkan sisa saldo & selisih masuk/keluar --- */
+          const danaBebasSaldo = Math.max(0, saldo - minSaldo);
+          const targetTabunganNom =
+            incReal > 0 ? Math.round((incReal * tg) / 100) : 0;
+          const kurangTargetBulan = Math.max(
+            0,
+            targetTabunganNom - Math.max(0, tabunganBulanIni),
+          );
+          let saranMenabung = 0;
+          if (danaBebasSaldo > 0) {
+            if (selisihBulanIni > 0) {
+              const baseSaran =
+                kurangTargetBulan > 0
+                  ? Math.min(
+                      selisihBulanIni,
+                      Math.max(
+                        kurangTargetBulan,
+                        Math.round(selisihBulanIni * 0.4),
+                      ),
+                    )
+                  : Math.round(selisihBulanIni * 0.5);
+              saranMenabung = roundSaran_(
+                Math.min(danaBebasSaldo, baseSaran),
+              );
+            } else if (tabunganBulanIni <= 0 && danaBebasSaldo >= 20000) {
+              saranMenabung = roundSaran_(danaBebasSaldo * 0.2);
+            }
+          }
+
+          /* --- 4) Evaluasi Saldo, Anggaran Total & Anggaran Kategori --- */
+          if (saldo < minSaldo) {
             add(
               "danger",
-              `Saldo ${rp(saldo)} berada di bawah batas minimum ${rp(G("MIN_SALDO_WARNING"))}.`,
+              `Saldo ${rp(saldo)} berada di bawah batas minimum ${rp(minSaldo)}.`,
             );
+          }
+
           if (bt > 0) {
-            const p = (out / bt) * 100;
-            if (p >= 100)
+            const p = (outKonsumsi / bt) * 100;
+            if (p >= 100) {
               add(
                 "danger",
-                `Anggaran bulanan terlampaui ${rp(out - bt)} (${Math.round(p)}% terpakai).`,
+                `Anggaran bulanan terlampaui ${rp(outKonsumsi - bt)} (${Math.round(p)}% terpakai).`,
               );
-            else if (p >= ap)
+            } else if (p >= ap) {
               add(
                 "warn",
-                `Anggaran bulanan terpakai ${Math.round(p)}%, sisa ${rp(bt - out)}.`,
+                `Anggaran bulanan mendekati batas: ${Math.round(p)}% terpakai, sisa ${rp(bt - outKonsumsi)}.`,
               );
-            if (out < bt) {
+            } else if (dn >= 10 && outKonsumsi > 0) {
+              addPraise(
+                `Disiplin anggaran total! Pengeluaran konsumsi baru ${Math.round(p)}% dari batas ${rp(bt)} (masih hemat ${rp(bt - outKonsumsi)}).`,
+              );
+            }
+            if (outKonsumsi < bt) {
               T.push(
-                `Agar tidak melewati anggaran, batasi belanja sekitar ${rp((bt - out) / (dim - dn + 1))} per hari sampai akhir bulan.`,
+                `Agar tidak melewati anggaran bulanan, batasi belanja sekitar ${rp((bt - outKonsumsi) / (dim - dn + 1))} per hari sampai akhir bulan.`,
               );
               if (proj > bt && dn >= 5)
                 add(
                   "warn",
-                  `Dengan laju sekarang, pengeluaran akhir bulan diprediksi ${rp(proj)} dan melewati anggaran.`,
+                  `Dengan laju sekarang, pengeluaran konsumsi akhir bulan diprediksi ${rp(proj)} dan melewati anggaran ${rp(bt)}.`,
                 );
             }
-          } else
+          } else {
             T.push(
               "Atur anggaran bulanan di menu Pengaturan supaya peringatan dan prediksi lebih akurat.",
             );
+          }
 
           const budgets = S.data.anggaran.map((b) => {
             const sp = sum(
@@ -6668,48 +6990,209 @@
               p: b.batas ? (sp / b.batas) * 100 : 0,
             });
           });
+          let budgetOverCount = 0,
+            budgetWarnCount = 0;
           budgets.forEach((b) => {
-            if (b.p >= 100)
+            if (b.p >= 100) {
+              budgetOverCount++;
               add(
                 "danger",
-                `Anggaran ${b.kategori} terlampaui ${rp(b.sp - b.batas)}.`,
+                `Anggaran ${b.kategori} terlampaui ${rp(b.sp - b.batas)} (${Math.round(b.p)}%).`,
               );
-            else if (b.p >= ap)
+            } else if (b.p >= ap) {
+              budgetWarnCount++;
               add(
                 "warn",
-                `Anggaran ${b.kategori} terpakai ${Math.round(b.p)}%.`,
+                `Anggaran ${b.kategori} mendekati batas (${Math.round(b.p)}% terpakai, sisa ${rp(b.batas - b.sp)}).`,
               );
+            }
           });
+          if (
+            budgets.length > 0 &&
+            budgetOverCount === 0 &&
+            budgetWarnCount === 0 &&
+            dn >= 7
+          ) {
+            addPraise(
+              `Semua ${budgets.length} anggaran per kategori Anda aman terkendali di bawah batas ${ap}% bulan ini!`,
+            );
+          }
 
-          if (inc > 0 && proj > inc && dn >= 5)
+          /* --- 5) Evaluasi Keinginan vs Kebutuhan --- */
+          const batasKeinginanNom = basis > 0 ? basis * 0.3 : 0;
+          if (keinginanOut > 0 && basis > 0) {
+            if (keinginanPct > 40) {
+              add(
+                "danger",
+                `Pos Keinginan terlalu besar: ${rp(keinginanOut)} (${Math.round(keinginanPct)}% dari ${basisLabel}, jauh di atas batas ideal 30%).`,
+              );
+            } else if (keinginanPct > 30) {
+              add(
+                "warn",
+                `Pos Keinginan melewati porsi sehat 30%: saat ini ${rp(keinginanOut)} (${Math.round(keinginanPct)}%), lebih ${rp(keinginanOut - batasKeinginanNom)}.`,
+              );
+            } else if (dn >= 7 && keinginanPct <= 25) {
+              addPraise(
+                `Pengelolaan Keinginan sangat baik! Porsi Keinginan hanya ${Math.round(keinginanPct)}% (${rp(keinginanOut)}), di bawah batas sehat 30%.`,
+              );
+            }
+          }
+          if (kebutuhanOut > 0 && incReal > 0 && kebutuhanPct > 65) {
             add(
               "warn",
-              `Prediksi pengeluaran bulan ini ${rp(proj)} melebihi pemasukan ${rp(inc)}.`,
+              `Pos Kebutuhan mencapai ${Math.round(kebutuhanPct)}% pemasukan (${rp(kebutuhanOut)}). Cek pos tagihan/rutin yang bisa dioptimalkan.`,
             );
-          if (inc > 0) {
-            if (rate < tg)
+          }
+          if (keinginanCats.length && (keinginanPct > 25 || keinginanOut > 200000)) {
+            const topW = keinginanCats[0];
+            const hemat25 = roundSaran_(topW[1] * 0.25);
+            if (hemat25 >= 5000) {
+              T.push(
+                `Penghematan spesifik: pangkas kategori Keinginan terbesar (${topW[0]}: ${rp(topW[1])}) sebesar 25% untuk menghemat ${rp(hemat25)} bulan ini.`,
+              );
+            }
+          }
+
+          /* --- 6) Evaluasi Tabungan Aktual & Pengingat Menabung --- */
+          if (tabunganAktual < 0) {
+            add(
+              "danger",
+              `Total Ambil Tabungan melebihi total Menabung sebesar ${rp(Math.abs(tabunganAktual))}. Segera tutup selisih tabungan Anda.`,
+            );
+          }
+          if (incReal > 0 && proj > incReal && dn >= 5) {
+            add(
+              "warn",
+              `Prediksi pengeluaran konsumsi bulan ini ${rp(proj)} berisiko melebihi pemasukan ${rp(incReal)}.`,
+            );
+          }
+          if (tabunganBulanIni <= 0) {
+            if (incReal > 0 || danaBebasSaldo >= 20000) {
               add(
                 "warn",
-                `Rasio tabungan ${Math.round(rate)}% masih di bawah target ${tg}%.`,
+                saranMenabung > 0
+                  ? `Tabungan bulan ini masih ${rp(tabunganBulanIni)}. Dari saldo ${rp(saldo)} (selisih kas ${rp(selisihBulanIni)}), sisihkan sekitar ${rp(saranMenabung)} ke kategori Menabung.`
+                  : `Belum ada setoran Menabung bersih bulan ini (neto ${rp(tabunganBulanIni)}). Mulailah menyisihkan dana meski nominal kecil.`,
               );
-            else
+            }
+          } else {
+            if (incReal > 0 && rateAktual < tg) {
               add(
-                "ok",
-                `Rasio tabungan ${Math.round(rate)}% sudah mencapai target ${tg}%.`,
+                "warn",
+                `Tabungan aktual bulan ini ${rp(tabunganBulanIni)} (${Math.round(rateAktual)}%), masih kurang ${rp(kurangTargetBulan)} dari target ${tg}%.`,
               );
-            if (rate < tg)
-              T.push(
-                `Untuk mencapai target tabungan ${tg}%, tekan pengeluaran bulan ini maksimal ${rp(inc * (1 - tg / 100))}.`,
+            } else if (incReal > 0 && rateAktual >= tg) {
+              addPraise(
+                `Target rasio tabungan tercapai! Anda menabung ${rp(tabunganBulanIni)} (${Math.round(rateAktual)}% dari pemasukan, target ${tg}%).`,
               );
-          } else if (dn >= 3)
+            } else {
+              addPraise(
+                `Mantap! Anda sudah menyisihkan ${rp(tabunganBulanIni)} ke tabungan bulan ini.`,
+              );
+            }
+            if (menabungBulanTrx.length >= 2 || menabungMonths >= 2) {
+              addPraise(
+                `Kebiasaan hebat: Anda rutin menabung (${menabungBulanTrx.length >= 2 ? menabungBulanTrx.length + "x bulan ini" : menabungMonths + " bulan tercatat"}) dengan total tabungan aktual ${rp(tabunganAktual)}.`,
+              );
+            }
+          }
+          if (saranMenabung > 0) {
+            T.push(
+              `Rekomendasi menabung sekarang: sisihkan ${rp(saranMenabung)} ke kategori Menabung (saldo saat ini ${rp(saldo)}, selisih bulan ini ${rp(selisihBulanIni)}).`,
+            );
+          } else if (incReal > 0 && rateAktual < tg) {
+            T.push(
+              `Untuk memenuhi target tabungan ${tg}% (${rp(targetTabunganNom)}), jaga total pengeluaran konsumsi maksimal ${rp(Math.max(0, incReal - targetTabunganNom))}.`,
+            );
+          }
+          if (inc === 0 && dn >= 3) {
             add("info", "Belum ada pemasukan yang tercatat bulan ini.");
+          }
 
+          /* --- 7) Evaluasi Target (Sheet "Target") & Percepatan Target --- */
+          const targets = S.data.target || [];
+          const totalTargetNominal = targets.reduce(
+            (s, g) => s + (Number(g.target) || 0),
+            0,
+          );
+          const totalTargetTerkumpul = targets.reduce(
+            (s, g) => s + (Number(g.terkumpul) || 0),
+            0,
+          );
+          const activeTargets = targets.filter((g) => g.terkumpul < g.target);
+          const doneTargets = targets.filter(
+            (g) => g.target > 0 && g.terkumpul >= g.target,
+          );
+          const totalTargetSisa = activeTargets.reduce(
+            (s, g) => s + Math.max(0, g.target - g.terkumpul),
+            0,
+          );
+
+          doneTargets.forEach((g) => {
+            addPraise(
+              `Target "${g.nama}" (${rp(g.target)}) sudah tercapai 100%!`,
+            );
+          });
+          activeTargets.forEach((g) => {
+            const sisa = g.target - g.terkumpul;
+            const pct = g.target ? (g.terkumpul / g.target) * 100 : 0;
+            if (pct >= 75) {
+              addPraise(
+                `Target "${g.nama}" hampir selesai (${Math.round(pct)}%), tinggal ${rp(sisa)} lagi!`,
+              );
+            }
+            if (!g.tenggat) return;
+            const ml = Math.ceil(
+              (new Date(g.tenggat + "T00:00:00") - now) / (30 * 864e5),
+            );
+            if (ml <= 0) {
+              add(
+                "warn",
+                `Tenggat target "${g.nama}" sudah lewat, masih kurang ${rp(sisa)}.`,
+              );
+            } else {
+              const butuhPerBulan = Math.round(sisa / ml);
+              T.push(
+                `Untuk target "${g.nama}", sisihkan ${rp(butuhPerBulan)}/bulan selama ${ml} bulan agar tepat waktu.`,
+              );
+            }
+          });
+          if (activeTargets.length) {
+            const topGoal = activeTargets
+              .slice()
+              .sort(
+                (a, b) =>
+                  a.target - a.terkumpul - (b.target - b.terkumpul),
+              )[0];
+            const sisaGoal = Math.max(0, topGoal.target - topGoal.terkumpul);
+            const bonusHemat = keinginanCats[0]
+              ? roundSaran_(keinginanCats[0][1] * 0.25)
+              : 0;
+            const percepat = Math.max(saranMenabung, bonusHemat);
+            if (percepat > 0 && sisaGoal > 0) {
+              const estBulan = Math.max(1, Math.ceil(sisaGoal / percepat));
+              T.push(
+                `Percepatan target "${topGoal.nama}" (kurang ${rp(sisaGoal)}): jika rutin alokasikan ${rp(percepat)}/bulan${bonusHemat > 0 ? " (termasuk hemat Keinginan)" : ""}, target bisa tuntas dalam ±${estBulan} bulan.`,
+              );
+            }
+            if (tabunganAktual > totalTargetTerkumpul && tabunganAktual > 0) {
+              const belumAlokasi = tabunganAktual - totalTargetTerkumpul;
+              if (belumAlokasi >= 10000) {
+                T.push(
+                  `Anda punya ${rp(belumAlokasi)} tabungan aktual yang belum tercatat di Target. Gunakan "+ Setor" ke target "${topGoal.nama}" agar progres terpantau.`,
+                );
+              }
+            }
+          }
+
+          /* --- 8) Transaksi besar, konsistensi catat, lonjakan, dana darurat, pola harian --- */
           const w7 = ymd(new Date(Date.now() - 6 * 864e5));
           all
             .filter(
               (t) =>
                 t.jenis === "Pengeluaran" &&
                 t.nominal >= G("BATAS_TRX_BESAR") &&
+                !isMenabung(t) &&
                 t.tanggal.slice(0, 10) >= w7,
             )
             .slice(0, 2)
@@ -6731,7 +7214,10 @@
                 `Sudah ${gap} hari tidak ada transaksi baru. Jangan lupa mencatat.`,
               );
           }
-          cats(M, "Pengeluaran").forEach(([k, v]) => {
+          cats(
+            M.filter((t) => !isMenabung(t)),
+            "Pengeluaran",
+          ).forEach(([k, v]) => {
             const pv = sum(
                 P.filter((t) => t.kategori === k),
                 "Pengeluaran",
@@ -6756,29 +7242,42 @@
                 (s, m) =>
                   s +
                   sum(
-                    all.filter((t) => t.tanggal.slice(0, 7) === m),
+                    all.filter(
+                      (t) => t.tanggal.slice(0, 7) === m && !isMenabung(t),
+                    ),
                     "Pengeluaran",
                   ),
                 0,
               ) / months.length
             : proj;
-          const runway = avgOut > 0 ? saldo / avgOut : 0;
-          if (avgOut > 0)
+          const totalCadangan = Math.max(saldo, 0) + Math.max(tabunganAktual, 0);
+          const runway = avgOut > 0 ? totalCadangan / avgOut : 0;
+          if (avgOut > 0) {
+            if (runway >= dd) {
+              addPraise(
+                `Dana darurat kuat! Saldo + tabungan aktual (${rp(totalCadangan)}) cukup untuk ${runway.toFixed(1)} bulan pengeluaran.`,
+              );
+            }
             T.push(
               runway < dd
-                ? `Dana darurat baru cukup ${runway.toFixed(1)} bulan pengeluaran. Targetkan ${dd} bulan (sekitar ${rp(avgOut * dd)}).`
-                : `Dana darurat aman: saldo mencukupi ${runway.toFixed(1)} bulan pengeluaran.`,
+                ? `Dana darurat (saldo + tabungan aktual ${rp(totalCadangan)}) baru cukup ${runway.toFixed(1)} bulan pengeluaran. Targetkan ${dd} bulan (${rp(avgOut * dd)}).`
+                : `Dana darurat aman: saldo + tabungan aktual mencukupi ${runway.toFixed(1)} bulan pengeluaran.`,
             );
+          }
 
-          const ck = cats(M, "Pengeluaran");
-          if (out > 0 && ck[0] && ck[0][1] / out > 0.4)
+          const ck = cats(
+            M.filter((t) => !isMenabung(t)),
+            "Pengeluaran",
+          );
+          if (outKonsumsi > 0 && ck[0] && ck[0][1] / outKonsumsi > 0.4)
             T.push(
-              `${ck[0][0]} menyerap ${Math.round((ck[0][1] / out) * 100)}% pengeluaran bulan ini. Mulai berhemat dari kategori ini.`,
+              `${ck[0][0]} menyerap ${Math.round((ck[0][1] / outKonsumsi) * 100)}% pengeluaran konsumsi bulan ini. Mulai berhemat dari kategori ini.`,
             );
           const rc = group(
             all.filter(
               (t) =>
                 t.jenis === "Pengeluaran" &&
+                !isMenabung(t) &&
                 t.tanggal.slice(0, 10) >=
                   ymd(new Date(Date.now() - 89 * 864e5)),
             ),
@@ -6793,7 +7292,9 @@
                 `"${v[0].nama}" tercatat ${v.length} kali dalam 90 hari (total ${rp(sum(v, "Pengeluaran"))}). Jadikan anggaran rutin atau kurangi frekuensinya.`,
               ),
             );
-          const ex = all.filter((t) => t.jenis === "Pengeluaran");
+          const ex = all.filter(
+            (t) => t.jenis === "Pengeluaran" && !isMenabung(t),
+          );
           if (ex.length >= 10) {
             const w = [0, 0, 0, 0, 0, 0, 0];
             ex.forEach(
@@ -6805,46 +7306,39 @@
               `Pengeluaran paling besar biasanya terjadi pada hari ${HARI[w.indexOf(Math.max(...w))]}. Rencanakan belanja di hari itu.`,
             );
           }
-          const pOut = sum(P, "Pengeluaran");
-          if (pOut > 0 && dn >= 7)
+          const pOut = sum(
+            P.filter((t) => !isMenabung(t)),
+            "Pengeluaran",
+          );
+          if (pOut > 0 && dn >= 7) {
+            if (proj <= pOut * 0.95) {
+              addPraise(
+                `Pengeluaran bulan ini lebih hemat sekitar ${rp(pOut - proj)} dibanding bulan lalu (${rp(pOut)})!`,
+              );
+            }
             T.push(
               proj <= pOut
                 ? `Laju pengeluaran lebih hemat dari bulan lalu (${rp(pOut)}). Pertahankan.`
-                : `Laju pengeluaran lebih tinggi dari bulan lalu (${rp(pOut)}). Tinjau kategori terbesar.`,
+                : `Laju pengeluaran lebih tinggi ${rp(proj - pOut)} dari bulan lalu (${rp(pOut)}). Tinjau kategori terbesar.`,
             );
-          S.data.target.forEach((g) => {
-            const sisa = g.target - g.terkumpul;
-            if (sisa <= 0)
-              return add("ok", `Target "${g.nama}" sudah tercapai.`);
-            if (!g.tenggat) return;
-            const ml = Math.ceil(
-              (new Date(g.tenggat + "T00:00:00") - now) / (30 * 864e5),
-            );
-            if (ml <= 0)
-              add(
-                "warn",
-                `Tenggat target "${g.nama}" sudah lewat, masih kurang ${rp(sisa)}.`,
-              );
-            else
-              T.push(
-                `Untuk target "${g.nama}", sisihkan sekitar ${rp(sisa / ml)} per bulan selama ${ml} bulan.`,
-              );
-          });
+          }
 
-          const over = budgets.filter((b) => b.p >= 100).length;
+          /* --- 9) Skor Kesehatan Keuangan --- */
           const sT =
-            inc > 0
-              ? Math.min(1, Math.max(0, rate) / (tg || 1)) * 30
-              : out === 0
-                ? 15
-                : 0;
+            incReal > 0
+              ? Math.min(1, Math.max(0, effectiveRate) / (tg || 1)) * 30
+              : tabunganBulanIni > 0
+                ? 24
+                : outKonsumsi === 0
+                  ? 15
+                  : 0;
           const sA =
             bt > 0
-              ? out <= bt
+              ? outKonsumsi <= bt
                 ? 30
-                : Math.max(0, 30 - (out / bt - 1) * 60)
+                : Math.max(0, 30 - (outKonsumsi / bt - 1) * 60)
               : budgets.length
-                ? Math.max(0, 30 - over * 10)
+                ? Math.max(0, 30 - budgetOverCount * 10)
                 : 20;
           const sD = avgOut > 0 ? Math.min(1, runway / (dd || 1)) * 20 : 10;
           const act14 = new Set(
@@ -6856,6 +7350,11 @@
               )
               .map((t) => t.tanggal.slice(0, 10)),
           ).size;
+          if (act14 >= 7) {
+            addPraise(
+              `Rajin mencatat! Anda aktif mencatat keuangan pada ${act14} hari berbeda dalam 14 hari terakhir.`,
+            );
+          }
           const parts = [
             ["Tabungan", sT, 30],
             ["Kepatuhan anggaran", sA, 30],
@@ -6864,14 +7363,65 @@
           ];
           const O = { danger: 0, warn: 1, info: 2, ok: 3 };
           A.sort((a, b) => O[a.lv] - O[b.lv]);
+          const uniqTips = [...new Set(T)];
+          const uniqPraises = [...new Set(P_PRAISE)];
           return {
             A,
-            T,
+            T: uniqTips,
+            P: uniqPraises,
             budgets,
-            out,
+            out: outKonsumsi,
+            outRaw: out,
+            inc,
+            incReal,
+            saldo,
+            selisihBulanIni,
             bt,
             parts,
             score: Math.round(parts.reduce((s, p) => s + p[1], 0)),
+            tabungan: {
+              aktual: tabunganAktual,
+              totalMenabung,
+              totalAmbil: totalAmbilTabungan,
+              bulanIni: tabunganBulanIni,
+              menabungBulanIni,
+              ambilBulanIni: ambilTabunganBulanIni,
+              saranNominal: saranMenabung,
+              targetBulanNom: targetTabunganNom,
+              rateAktual,
+              menabungCountBulan: menabungBulanTrx.length,
+              menabungMonths,
+            },
+            pos3: {
+              basis,
+              basisLabel,
+              kebutuhan: {
+                total: kebutuhanOut,
+                pct: kebutuhanPct,
+                cats: kebutuhanCats,
+              },
+              keinginan: {
+                total: keinginanOut,
+                pct: keinginanPct,
+                cats: keinginanCats,
+              },
+              tujuan: {
+                totalTarget: totalTargetNominal,
+                terkumpul: totalTargetTerkumpul,
+                sisa: totalTargetSisa,
+                pctTarget: totalTargetNominal
+                  ? (totalTargetTerkumpul / totalTargetNominal) * 100
+                  : 0,
+                activeCount: activeTargets.length,
+                doneCount: doneTargets.length,
+                tabunganBulanIni,
+                pctBulan: tujuanPct,
+              },
+              lainnya: {
+                total: lainnyaOut,
+                cats: lainnyaCats,
+              },
+            },
           };
         }
 
@@ -6981,7 +7531,130 @@
               (a) =>
                 `<div class="${LV[a.lv]} rounded-2xl p-3 text-sm font-medium flex gap-2"><span>${IC[a.lv]}</span><span>${esc(a.t)}</span></div>`,
             ).join("") ||
-            '<p class="text-sm text-slate-400">Belum ada peringatan.</p>';
+            `<div class="${LV.ok} rounded-2xl p-3 text-sm font-medium flex gap-2"><span>${IC.ok}</span><span>Tidak ada peringatan. Kondisi keuangan bulan ini terkendali.</span></div>`;
+
+          // Tabungan aktual & rekomendasi menabung
+          const tb = R.tabungan;
+          const tbBadge = $("pTabunganBadge");
+          if (tbBadge) {
+            tbBadge.textContent =
+              tb.aktual >= 0
+                ? "Tabungan Aktual: " + rp(tb.aktual)
+                : "Defisit Tabungan: " + rp(tb.aktual);
+            tbBadge.className =
+              "text-xs font-bold px-2.5 py-1 rounded-full " +
+              (tb.aktual > 0
+                ? "bg-emerald-50 text-emerald-700"
+                : tb.aktual < 0
+                  ? "bg-rose-50 text-rose-700"
+                  : "bg-slate-100 text-slate-600");
+          }
+          if ($("pTabungan")) {
+            const btnSaveSuggest =
+              tb.saranNominal > 0
+                ? `<div class="rounded-2xl bg-indigo-50 border border-indigo-100 p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <p class="text-xs font-bold text-indigo-700">Rekomendasi Menabung Sekarang</p>
+                      <p class="text-xs text-indigo-600 mt-0.5">Sisihkan <b>${rp(tb.saranNominal)}</b> berdasarkan saldo ${rp(R.saldo)} & selisih kas ${rp(R.selisihBulanIni)}.</p>
+                    </div>
+                    <button type="button" onclick="openSavingForm_(${tb.saranNominal})" class="btn !py-1.5 !px-3 !text-xs shrink-0">+ Catat Menabung</button>
+                  </div>`
+                : `<div class="rounded-2xl bg-slate-50 border border-slate-100 p-3 flex flex-wrap items-center justify-between gap-2">
+                    <p class="text-xs text-slate-600">Saldo saat ini ${rp(R.saldo)} · selisih bulan ini ${rp(R.selisihBulanIni)}. Jaga arus kas positif untuk menambah tabungan.</p>
+                    <button type="button" onclick="openSavingForm_(0)" class="act pri shrink-0">+ Catat Menabung</button>
+                  </div>`;
+            $("pTabungan").innerHTML = `
+              <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                <div class="rounded-2xl bg-emerald-50/70 p-3">
+                  <p class="text-[11px] font-semibold text-emerald-700">Total Ditabung Aktual</p>
+                  <p class="text-base sm:text-lg font-extrabold ${tb.aktual < 0 ? "text-rose-600" : "text-emerald-700"} mt-0.5">${rp(tb.aktual)}</p>
+                  <p class="text-[11px] text-slate-500 mt-0.5">Setor ${rp(tb.totalMenabung)} - Ambil ${rp(tb.totalAmbil)}</p>
+                </div>
+                <div class="rounded-2xl bg-slate-50 p-3">
+                  <p class="text-[11px] font-semibold text-slate-500">Tabungan Bulan Ini</p>
+                  <p class="text-base sm:text-lg font-extrabold ${tb.bulanIni > 0 ? "text-indigo-600" : "text-slate-700"} mt-0.5">${rp(tb.bulanIni)}</p>
+                  <p class="text-[11px] text-slate-500 mt-0.5">${R.incReal > 0 ? Math.round(tb.rateAktual) + "% dari pemasukan" : tb.menabungCountBulan + "x setor bulan ini"}</p>
+                </div>
+                <div class="rounded-2xl bg-slate-50 p-3 col-span-2 sm:col-span-1">
+                  <p class="text-[11px] font-semibold text-slate-500">Selisih Kas Bulan Ini</p>
+                  <p class="text-base sm:text-lg font-extrabold ${R.selisihBulanIni < 0 ? "text-rose-600" : "text-slate-800"} mt-0.5">${rp(R.selisihBulanIni)}</p>
+                  <p class="text-[11px] text-slate-500 mt-0.5">Saldo total ${rp(R.saldo)}</p>
+                </div>
+              </div>
+              ${btnSaveSuggest}`;
+          }
+
+          // Pujian / apresiasi pencapaian
+          if ($("pPraises")) {
+            $("pPraises").innerHTML =
+              R.P.map(
+                (t) =>
+                  `<div class="bg-emerald-50 text-emerald-700 rounded-2xl p-3 text-sm font-medium flex gap-2"><span>${svgIc("sparkles", "1.15em")}</span><span>${esc(t)}</span></div>`,
+              ).join("") ||
+              '<p class="text-sm text-slate-400">Catat transaksi rutin, jaga pengeluaran di bawah anggaran, atau setor tabungan untuk membuka apresiasi pencapaian Anda.</p>';
+          }
+
+          // Evaluasi 3 Pos Utama
+          if ($("pPos3")) {
+            const p3 = R.pos3;
+            if ($("pPosBasis"))
+              $("pPosBasis").textContent = p3.basis
+                ? "Basis evaluasi: " + rp(p3.basis) + " (" + p3.basisLabel + ")"
+                : "Belum ada transaksi bulan ini";
+
+            const topList = (arr) =>
+              arr.length
+                ? arr
+                    .slice(0, 3)
+                    .map(([k, v]) => `${esc(k)} (${rp(v)})`)
+                    .join(", ")
+                : "Belum ada transaksi";
+
+            const kebOk = p3.kebutuhan.pct <= 60;
+            const keiStatus =
+              p3.keinginan.pct > 30
+                ? ["Terlalu besar", "text-rose-600 bg-rose-50", "#F43F5E"]
+                : p3.keinginan.pct > 25
+                  ? ["Waspada", "text-amber-700 bg-amber-50", "#F59E0B"]
+                  : ["Terkendali", "text-emerald-700 bg-emerald-50", "#10B981"];
+
+            $("pPos3").innerHTML = `
+              <div class="rounded-2xl border border-slate-100 p-3.5 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <p class="font-bold text-sm text-slate-800">1. Kebutuhan</p>
+                  <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${kebOk ? "bg-indigo-50 text-indigo-700" : "bg-amber-50 text-amber-700"}">${Math.round(p3.kebutuhan.pct)}% · Ideal ≤50%</span>
+                </div>
+                <p class="text-xl font-extrabold text-slate-900">${rp(p3.kebutuhan.total)}</p>
+                <div class="h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${Math.min(100, p3.kebutuhan.pct)}%;background:${kebOk ? "#4F46E5" : "#F59E0B"}"></div></div>
+                <p class="text-xs text-slate-500 leading-relaxed">Top: ${topList(p3.kebutuhan.cats)}</p>
+              </div>
+              <div class="rounded-2xl border border-slate-100 p-3.5 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <p class="font-bold text-sm text-slate-800">2. Keinginan</p>
+                  <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${keiStatus[1]}">${Math.round(p3.keinginan.pct)}% · ${keiStatus[0]}</span>
+                </div>
+                <p class="text-xl font-extrabold text-slate-900">${rp(p3.keinginan.total)}</p>
+                <div class="h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full rounded-full" style="width:${Math.min(100, p3.keinginan.pct)}%;background:${keiStatus[2]}"></div></div>
+                <p class="text-xs text-slate-500 leading-relaxed">Ideal ≤30%. Top: ${topList(p3.keinginan.cats)}</p>
+              </div>
+              <div class="rounded-2xl border border-slate-100 p-3.5 space-y-2">
+                <div class="flex items-center justify-between gap-2">
+                  <p class="font-bold text-sm text-slate-800">3. Tujuan Finansial</p>
+                  <span class="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">${Math.round(p3.tujuan.pctTarget)}% Target</span>
+                </div>
+                <p class="text-xl font-extrabold text-slate-900">${rp(p3.tujuan.terkumpul)} <span class="text-xs font-semibold text-slate-400">/ ${rp(p3.tujuan.totalTarget)}</span></p>
+                <div class="h-2 bg-slate-100 rounded-full overflow-hidden"><div class="h-full rounded-full bg-emerald-500" style="width:${Math.min(100, p3.tujuan.pctTarget)}%"></div></div>
+                <p class="text-xs text-slate-500 leading-relaxed">${p3.tujuan.doneCount} tercapai · ${p3.tujuan.activeCount} berjalan (kurang ${rp(p3.tujuan.sisa)}) · Nabung bulan ini ${rp(p3.tujuan.tabunganBulanIni)} (${Math.round(p3.tujuan.pctBulan)}%)</p>
+              </div>`;
+
+            if ($("pPosExtra")) {
+              $("pPosExtra").innerHTML =
+                p3.lainnya.total > 0
+                  ? `<p class="text-xs text-slate-500 bg-slate-50 rounded-xl px-3 py-2">Pos lainnya/sosial bulan ini: <b>${rp(p3.lainnya.total)}</b> (${topList(p3.lainnya.cats)}).</p>`
+                  : "";
+            }
+          }
+
           $("pTips").innerHTML =
             R.T.map(
               (t) =>
@@ -6992,7 +7665,15 @@
           // Anggaran bulan ini
           const total =
             R.bt > 0
-              ? budgetRow("Total bulanan", R.out, R.bt, "", "sm:col-span-2")
+              ? budgetRow(
+                  tb.menabungBulanIni > 0
+                    ? "Total bulanan (konsumsi)"
+                    : "Total bulanan",
+                  R.out,
+                  R.bt,
+                  "",
+                  "sm:col-span-2",
+                )
               : `<div class="sm:col-span-2 rounded-2xl border border-dashed border-slate-200 p-3 flex items-center justify-between gap-2"><span class="text-xs text-slate-500">Anggaran total bulanan belum diatur</span><button onclick="formTotalAnggaran()" class="act pri">+ Atur total</button></div>`;
           $("pBudget").innerHTML =
             total +
@@ -7769,23 +8450,147 @@
           });
           return best;
         }
-        /** Hasil: { nama, baru } — baru=false artinya memakai kategori yang sudah ada. */
+        /**
+         * Cocokkan ucapan dengan kategori yang terdaftar di sheet "Kategori" (S.data.kategori).
+         * - Jika exactOnly=true (mis. input eksplisit "kategori ..."), seluruh kata kategori & input harus cocok penuh agar kategori baru tidak tertimpa kategori yang lebih pendek.
+         * - Jika phraseMode=true (mencari di kalimat bebas), prioritaskan frasa multi-kata terpanjang lebih dulu.
+         */
+        function matchRegisteredKat_(words, opts) {
+          opts = opts || {};
+          const cats = [...getKategoriMap_().values()];
+          if (!cats.length || !words || !words.length) return null;
+          const normWords = words
+            .map((w) =>
+              String(w || "")
+                .toLowerCase()
+                .trim(),
+            )
+            .filter(Boolean);
+          if (!normWords.length) return null;
+
+          const phrase = " " + normWords.join(" ") + " ";
+          const byLen = cats
+            .slice()
+            .sort((a, b) => b.nama.length - a.nama.length);
+
+          if (opts.exactPhraseOnly) {
+            const joined = normWords.join(" ");
+            for (let i = 0; i < byLen.length; i++) {
+              const kToks = tokenV_(byLen[i].nama);
+              if (kToks.length && kToks.join(" ") === joined) return byLen[i];
+            }
+          } else {
+            for (let i = 0; i < byLen.length; i++) {
+              const kToks = tokenV_(byLen[i].nama);
+              if (!kToks.length) continue;
+              if (phrase.includes(" " + kToks.join(" ") + " ")) return byLen[i];
+            }
+          }
+
+          if (!opts.allowFuzzy) return null;
+          const ws = normWords.filter(
+            (w) => w.length >= 3 && !VSTOP_.test(w) && !/\d/.test(w),
+          );
+          if (!ws.length) return null;
+
+          let best = null,
+            bs = 0;
+          cats.forEach((c) => {
+            const kToks = tokenV_(c.nama).filter((w) => !VSTOP_.test(w));
+            if (!kToks.length) return;
+            if (opts.exactPhraseOnly && kToks.length !== normWords.length)
+              return;
+            let hitSum = 0,
+              matchedToks = 0,
+              maxSingle = 0;
+            kToks.forEach((a) => {
+              let m = 0;
+              ws.forEach((b) => (m = Math.max(m, wordMatch_(a, b))));
+              if (m >= 1.8) {
+                hitSum += m;
+                matchedToks++;
+                maxSingle = Math.max(maxSingle, m);
+              }
+            });
+            if (!matchedToks) return;
+            const coverage = matchedToks / kToks.length;
+            let score = hitSum / kToks.length + coverage * 0.5;
+            if (opts.preferredJenis && c.tipe === opts.preferredJenis)
+              score += 0.05;
+            if (kToks.length > 1 && coverage < 1 && maxSingle < 2.9)
+              score -= 0.8;
+            if (score > bs) {
+              bs = score;
+              best = c;
+            }
+          });
+          return bs >= 2.25 ? best : null;
+        }
+
+        /** Hasil: { nama, baru, tipe? } — baru=false artinya memakai kategori yang sudah ada. */
         function resolveKat_(spoken, namaWords, ctxWords, jenis) {
           if (spoken.length) {
-            const c = pickKat_(spoken, jenis, 1.8);
-            return c
-              ? { nama: c.nama, baru: false }
-              : { nama: titleV_(spoken.join(" ")), baru: true };
+            const reg = matchRegisteredKat_(spoken, {
+              exactPhraseOnly: true,
+              allowFuzzy: true,
+              preferredJenis: jenis,
+            });
+            if (reg) return { nama: reg.nama, baru: false, tipe: reg.tipe };
+            const c = pickKat_(spoken, jenis, 2.2);
+            if (c && tokenV_(c.nama).length === spoken.length) {
+              const regC = findKategoriByName_(c.nama);
+              return {
+                nama: regC ? regC.nama : c.nama,
+                baru: !regC,
+                tipe: regC ? regC.tipe : c.tipe || jenis,
+              };
+            }
+            return { nama: titleV_(spoken.join(" ")), baru: true };
           }
+          const regNama = matchRegisteredKat_(namaWords, {
+            allowFuzzy: true,
+            preferredJenis: jenis,
+          });
+          if (regNama)
+            return { nama: regNama.nama, baru: false, tipe: regNama.tipe };
+
+          const alsWords = ctxWords.slice(namaWords.length);
+          const regAls = matchRegisteredKat_(alsWords, {
+            allowFuzzy: false,
+            preferredJenis: jenis,
+          });
+          if (regAls)
+            return { nama: regAls.nama, baru: false, tipe: regAls.tipe };
+
           const rw = katRiwayat_(namaWords, jenis);
-          if (rw) return { nama: rw, baru: false };
+          if (rw) {
+            const regRw = findKategoriByName_(rw);
+            return {
+              nama: regRw ? regRw.nama : rw,
+              baru: !regRw,
+              tipe: regRw ? regRw.tipe : jenis,
+            };
+          }
           const c = pickKat_(ctxWords, jenis, 2.2);
-          if (c) return { nama: c.nama, baru: false };
+          if (c) {
+            const regC = findKategoriByName_(c.nama);
+            return {
+              nama: regC ? regC.nama : c.nama,
+              baru: !regC,
+              tipe: regC ? regC.tipe : c.tipe || jenis,
+            };
+          }
           const sn = katSinonim_(ctxWords, jenis);
           if (sn) {
+            const regSn = findKategoriByName_(sn);
+            if (regSn)
+              return { nama: regSn.nama, baru: false, tipe: regSn.tipe };
             const e = pickKat_([sn.toLowerCase()], jenis, 1.8);
             return e ? { nama: e.nama, baru: false } : { nama: sn, baru: true };
           }
+          const regUmum = findKategoriByName_("umum");
+          if (regUmum)
+            return { nama: regUmum.nama, baru: false, tipe: regUmum.tipe };
           const u = katPoolV_().find((k) => k.nama.toLowerCase() === "umum");
           return { nama: u ? u.nama : "Umum", baru: !u };
         }
@@ -7833,15 +8638,20 @@
               continue;
             }
             if (c === "trx") continue;
-            if (c === "keluar" || c === "masuk") {
+            if (sec !== "kat" && (c === "keluar" || c === "masuk")) {
               jenisEksplisit = c === "masuk" ? "Pemasukan" : "Pengeluaran";
               continue;
             }
             items.push({ w: t, sec });
           }
-          // b) perbaiki typo tiap kata
+          // b) perbaiki typo tiap kata (untuk bagian "kategori ...", cocokkan hanya terhadap kosakata kategori terdaftar agar nama kategori baru tetap utuh)
+          const katV = new Set();
+          (S.data.kategori || []).forEach((k) =>
+            tokenV_(k.nama).forEach((w) => katV.add(w)),
+          );
           items.forEach((it) => {
-            if (!isNumTok_(it.w, "") && !isCur_(it.w)) it.w = fixWord_(it.w, V);
+            if (!isNumTok_(it.w, "") && !isCur_(it.w))
+              it.w = fixWord_(it.w, it.sec === "kat" ? katV : V);
           });
 
           // c) nominal
@@ -7857,9 +8667,9 @@
             .filter((w) => !VTAIL_.test(w));
           const alsW = rest.filter((x) => x.sec === "alasan").map((x) => x.w);
 
-          // d) jenis
+          // d) jenis awal (akan diselaraskan otomatis jika kategori terdaftar di sheet "Kategori")
           const semua = items.map((x) => x.w);
-          const jenis =
+          let jenis =
             jenisEksplisit ||
             (semua.some((w) => VMASUK_.test(w)) ? "Pemasukan" : "Pengeluaran");
 
@@ -7873,9 +8683,12 @@
               ? titleV_(katW.join(" "))
               : jenis;
 
-          // f) kategori (cocokkan dengan data yang ada)
+          // f) kategori (cocokkan dengan sheet "Kategori" & auto-switch jenis transaksi sesuai tipe kategori)
           const ctx = nm.concat(alsW);
           const kat = resolveKat_(katW, nm, ctx, jenis);
+          if (!kat.baru && kat.tipe) {
+            jenis = kat.tipe;
+          }
 
           // g) alasan: yang diucapkan setelah "alasan/karena"; kalau tidak disebut sama sekali,
           // pakai kalimat aslinya (nominal diganti format rupiah) sebagai alasan otomatis.
@@ -8022,22 +8835,47 @@
           Vst.items[i].jenis = j;
           renderVoiceItems_();
         }
+        function updateVoiceJenisUi_(i) {
+          if (!Vst.items[i]) return;
+          updateJenisBtnPair_(
+            $("vJenisOut_" + i),
+            $("vJenisIn_" + i),
+            Vst.items[i].jenis,
+          );
+        }
+        function onVoiceKatInput_(i, val, commit) {
+          if (!Vst.items[i]) return;
+          Vst.items[i].kategori = val;
+          const matched = findKategoriByName_(val);
+          if (matched) {
+            if (Vst.items[i].jenis !== matched.tipe) {
+              Vst.items[i].jenis = matched.tipe;
+              updateVoiceJenisUi_(i);
+            }
+            if (commit) {
+              Vst.items[i].kategori = matched.nama;
+              if ($("vKat_" + i)) $("vKat_" + i).value = matched.nama;
+            }
+          }
+          voiceHint_(i);
+        }
         /** Petunjuk di bawah kolom kategori & nominal tiap data (juga jalan saat pengguna mengetik sendiri). */
         function voiceHint_(i) {
           const kEl = $("vKat_" + i),
             nEl = $("vNom_" + i);
           if (!kEl || !nEl) return;
-          const k = kEl.value.trim().toLowerCase();
-          const ada = katPoolV_().some((c) => c.nama.toLowerCase() === k);
+          const k = kEl.value.trim();
+          const matched = findKategoriByName_(k);
           $("vKatInfo_" + i).innerHTML = !k
             ? ""
-            : ada
-              ? svgIc("check", "1em", true) + "Kategori sudah ada"
+            : matched
+              ? svgIc("check", "1em", true) +
+                `Kategori terdaftar (${matched.tipe})`
               : svgIc("sparkles", "1em", true) +
                 "Akan dibuat sebagai kategori baru";
           $("vKatInfo_" + i).className =
             "text-[11px] mt-1 font-semibold " +
-            (ada ? "text-emerald-600" : "text-indigo-600");
+            (matched ? "text-emerald-600" : "text-indigo-600");
           const n = Number(nEl.value) || 0;
           $("vNomInfo_" + i).innerHTML =
             n > 0 && n < 1000
@@ -8047,14 +8885,14 @@
                 : "";
         }
         function voiceItemHtml_(it, i) {
-          const btn = (j, on) =>
-            `<button type="button" onclick="setVoiceJenis(${i},'${j}')" class="py-2 rounded-xl text-xs font-bold ${on ? (j === "Pemasukan" ? "bg-emerald-500" : "bg-rose-500") + " text-white" : "bg-slate-100 text-slate-500"}">${j}</button>`;
+          const btn = (id, j, on) =>
+            `<button id="${id}" type="button" onclick="setVoiceJenis(${i},'${j}')" class="py-2 rounded-xl text-xs font-bold ${on ? (j === "Pemasukan" ? "bg-emerald-500" : "bg-rose-500") + " text-white" : "bg-slate-100 text-slate-500"}">${j}</button>`;
           return `<div class="rounded-2xl border border-slate-100 p-3 space-y-2">
           <div class="flex items-center justify-between">
             <p class="text-xs font-extrabold text-indigo-600">Data ${i + 1}</p>
             ${Vst.items.length > 1 ? `<button type="button" onclick="voiceDel(${i})" class="text-xs font-semibold text-rose-500">Hapus</button>` : ""}
           </div>
-          <div class="grid grid-cols-2 gap-2">${btn("Pengeluaran", it.jenis === "Pengeluaran")}${btn("Pemasukan", it.jenis === "Pemasukan")}</div>
+          <div class="grid grid-cols-2 gap-2">${btn("vJenisOut_" + i, "Pengeluaran", it.jenis === "Pengeluaran")}${btn("vJenisIn_" + i, "Pemasukan", it.jenis === "Pemasukan")}</div>
           <input id="vNama_${i}" class="inp" placeholder="Nama transaksi" value="${esc(it.nama)}" oninput="Vst.items[${i}].nama=this.value">
           <div class="grid grid-cols-2 gap-2">
             <div>
@@ -8062,7 +8900,7 @@
               <p id="vNomInfo_${i}" class="text-[11px] mt-1 font-semibold text-indigo-600"></p>
             </div>
             <div>
-              <input id="vKat_${i}" list="dlKat" class="inp" placeholder="Kategori" value="${esc(it.kategori)}" oninput="Vst.items[${i}].kategori=this.value;voiceHint_(${i})">
+              <input id="vKat_${i}" list="dlKat" class="inp" placeholder="Kategori" value="${esc(it.kategori)}" oninput="onVoiceKatInput_(${i},this.value,false)" onchange="onVoiceKatInput_(${i},this.value,true)">
               <p id="vKatInfo_${i}" class="text-[11px] mt-1 font-semibold text-indigo-600"></p>
             </div>
           </div>

@@ -999,6 +999,94 @@ function prefetchData() {
 }
 
 /* ---------- Transaksi ---------- */
+function formatKategoriNama_(nama) {
+  const t = String(nama == null ? "" : nama)
+    .trim()
+    .replace(/\s+/g, " ");
+  if (!t) return "";
+  // Rapikan huruf kecil seluruhnya ke Title Case sambil mempertahankan singkatan/gaya penulisan seperti GYM, THR, Top-up
+  if (t === t.toLowerCase()) {
+    return t.replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+  }
+  return t;
+}
+
+/**
+ * Baca metadata kategori saat ini (peta nama lowercase, set ID terpakai, dan ID maksimum).
+ */
+function readKategoriMeta_(sKat) {
+  const last = sKat.getLastRow();
+  const existingMap = {};
+  const usedIds = new Set();
+  let maxId = 0;
+
+  if (last > 1) {
+    const data = sKat.getRange(2, 1, last - 1, 4).getValues();
+    for (let i = 0; i < data.length; i++) {
+      const rawId = data[i][0];
+      const idNum = Number(rawId);
+      if (rawId !== "" && rawId != null && isFinite(idNum) && idNum > 0) {
+        const intId = Math.floor(idNum);
+        usedIds.add(intId);
+        if (intId > maxId) maxId = intId;
+      }
+      const namaAda = String(data[i][1] == null ? "" : data[i][1]).trim();
+      if (namaAda) {
+        existingMap[namaAda.toLowerCase()] = {
+          nama: namaAda,
+          tipe: normJenis_(data[i][2]),
+          isNew: false,
+        };
+      }
+    }
+  }
+  return { existingMap, usedIds, maxId };
+}
+
+function nextKategoriId_(meta) {
+  let nextId = meta.maxId + 1;
+  while (meta.usedIds.has(nextId)) nextId++;
+  meta.usedIds.add(nextId);
+  meta.maxId = nextId;
+  return nextId;
+}
+
+/**
+ * Pastikan seluruh kategori pada daftar [{ nama, tipe }] tersedia di sheet "Kategori".
+ * - Pengecekan case-insensitive (mis. "gaji" == "Gaji").
+ * - Kolom A (ID_Kategori): auto-increment unik dari nilai ID maksimum saat ini + 1 (cegah duplikat).
+ * - Kolom B (Nama_Kategori): di-trim dan rapi.
+ * - Kolom C (Tipe_Transaksi): "Pemasukan" atau "Pengeluaran".
+ * - Kolom D (UserId): "GLOBAL".
+ */
+function ensureKategoriExists_(entries) {
+  const list = Array.isArray(entries) ? entries : [entries];
+  const sKat = getSheet_(SH_KAT);
+  const meta = readKategoriMeta_(sKat);
+
+  const rowsToInsert = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item) continue;
+    const cleanName = formatKategoriNama_(item.nama);
+    if (!cleanName) continue;
+    const key = cleanName.toLowerCase();
+    if (meta.existingMap[key]) continue;
+
+    const nextId = nextKategoriId_(meta);
+    const tipe = item.tipe === "Pemasukan" ? "Pemasukan" : "Pengeluaran";
+    rowsToInsert.push([nextId, cleanName, tipe, "GLOBAL"]);
+    meta.existingMap[key] = { nama: cleanName, tipe: tipe, isNew: true };
+  }
+
+  if (rowsToInsert.length) {
+    const startRow = sKat.getLastRow() + 1;
+    sKat.getRange(startRow, 1, rowsToInsert.length, 4).setValues(rowsToInsert);
+  }
+
+  return { map: meta.existingMap, addedCount: rowsToInsert.length };
+}
+
 function simpanDataTransaksi(f) {
   return tx_(() => {
     const nama = String(f.nama || "").trim(),
@@ -1006,7 +1094,10 @@ function simpanDataTransaksi(f) {
     if (!nama || !(nominal > 0))
       return err_("Nama dan nominal (lebih dari 0) wajib diisi");
     const jenis = f.jenis === "Pemasukan" ? "Pemasukan" : "Pengeluaran";
-    const kategori = String(f.kategori || "").trim() || "Umum";
+    const rawKat = String(f.kategori || "").trim().replace(/\s+/g, " ") || "Umum";
+    const katRes = ensureKategoriExists_([{ nama: rawKat, tipe: jenis }]);
+    const katInfo = katRes.map[rawKat.toLowerCase()];
+    const kategori = katInfo ? katInfo.nama : formatKategoriNama_(rawKat);
     const tgl = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(f.tanggal || "")
       ? f.tanggal
       : Utilities.formatDate(new Date(), tz_(), "yyyy-MM-dd HH:mm:ss");
@@ -1051,7 +1142,8 @@ function simpanBanyakTransaksi(list) {
       return err_("Tidak ada data yang dikirim");
     if (list.length > 50) return err_("Maksimal 50 data sekaligus");
 
-    const rows = [];
+    const parsed = [];
+    const katCandidates = [];
     const now = Date.now();
     for (let i = 0; i < list.length; i++) {
       const f = list[i] || {};
@@ -1060,22 +1152,38 @@ function simpanBanyakTransaksi(list) {
       if (!nama || !(nominal > 0))
         return err_("Data " + (i + 1) + ": nama dan nominal wajib diisi");
       const jenis = f.jenis === "Pemasukan" ? "Pemasukan" : "Pengeluaran";
-      const kategori = String(f.kategori || "").trim() || "Umum";
+      const rawKat = String(f.kategori || "").trim().replace(/\s+/g, " ") || "Umum";
       const tgl = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(f.tanggal || "")
         ? f.tanggal
         : Utilities.formatDate(new Date(), tz_(), "yyyy-MM-dd HH:mm:ss");
 
-      rows.push([
-        "TRX-" + now + "-" + i,
-        tgl,
-        nama,
-        jenis,
-        kategori,
-        nominal,
-        String(f.keterangan || ""),
-        "GLOBAL",
-      ]);
+      katCandidates.push({ nama: rawKat, tipe: jenis });
+      parsed.push({
+        id: "TRX-" + now + "-" + i,
+        tgl: tgl,
+        nama: nama,
+        jenis: jenis,
+        rawKat: rawKat,
+        nominal: nominal,
+        keterangan: String(f.keterangan || ""),
+      });
     }
+
+    const katRes = ensureKategoriExists_(katCandidates);
+    const rows = parsed.map((p) => {
+      const katInfo = katRes.map[p.rawKat.toLowerCase()];
+      const kategori = katInfo ? katInfo.nama : formatKategoriNama_(p.rawKat);
+      return [
+        p.id,
+        p.tgl,
+        p.nama,
+        p.jenis,
+        kategori,
+        p.nominal,
+        p.keterangan,
+        "GLOBAL",
+      ];
+    });
 
     const s = getSheet_(SH_TRX);
     const start = s.getLastRow() + 1;
@@ -1129,7 +1237,7 @@ function editTransaksiBanyak(ids, patch) {
       patch.jenis === "Pemasukan" || patch.jenis === "Pengeluaran"
         ? patch.jenis
         : "";
-    const katBaru = String(patch.kategori || "").trim();
+    const katBaru = String(patch.kategori || "").trim().replace(/\s+/g, " ");
     if (!jenisBaru && !katBaru) return err_("Tidak ada perubahan yang dipilih");
 
     const s = getSheet_(SH_TRX);
@@ -1138,11 +1246,30 @@ function editTransaksiBanyak(ids, patch) {
     const idSet = new Set(ids.map(String));
     const range = s.getRange(2, 1, last - 1, 8);
     const data = range.getValues();
+
+    let katCanon = katBaru;
+    if (katBaru) {
+      let tipeUntukKat = jenisBaru;
+      if (!tipeUntukKat) {
+        for (let i = 0; i < data.length; i++) {
+          if (idSet.has(String(data[i][0]))) {
+            tipeUntukKat = normJenis_(data[i][3]);
+            break;
+          }
+        }
+      }
+      const katRes = ensureKategoriExists_([
+        { nama: katBaru, tipe: tipeUntukKat || "Pengeluaran" },
+      ]);
+      const katInfo = katRes.map[katBaru.toLowerCase()];
+      if (katInfo) katCanon = katInfo.nama;
+    }
+
     let jml = 0;
     for (let i = 0; i < data.length; i++) {
       if (idSet.has(String(data[i][0]))) {
         if (jenisBaru) data[i][3] = jenisBaru;
-        if (katBaru) data[i][4] = katBaru;
+        if (katBaru) data[i][4] = katCanon;
         jml++;
       }
     }
@@ -1154,20 +1281,17 @@ function editTransaksiBanyak(ids, patch) {
 /* ---------- Kategori ---------- */
 function simpanKategori(nama, tipe) {
   return tx_(() => {
-    nama = String(nama || "").trim();
-    if (!nama) return err_("Nama kategori wajib diisi");
+    const cleanName = formatKategoriNama_(nama);
+    if (!cleanName) return err_("Nama kategori wajib diisi");
     const s = getSheet_(SH_KAT);
-    const last = s.getLastRow();
-    if (last > 1) {
-      const data = s.getRange(2, 1, last - 1, 4).getValues();
-      const exists = data.some(
-        (r) => String(r[1]).toLowerCase() === nama.toLowerCase(),
-      );
-      if (exists) return err_('Kategori "' + nama + '" sudah ada');
+    const meta = readKategoriMeta_(s);
+    if (meta.existingMap[cleanName.toLowerCase()]) {
+      return err_('Kategori "' + cleanName + '" sudah ada');
     }
+    const nextId = nextKategoriId_(meta);
     s.appendRow([
-      Math.max(0, s.getLastRow() - 1) + 1,
-      nama,
+      nextId,
+      cleanName,
       tipe === "Pemasukan" ? "Pemasukan" : "Pengeluaran",
       "GLOBAL",
     ]);
@@ -1435,12 +1559,20 @@ function parseSuaraSegmen_(teks) {
     }
   } catch (_) {}
 
-  // Cari kategori yang cocok dengan teks
+  // Cari kategori yang cocok dengan teks (prioritaskan nama kategori terpanjang & cocok batas kata)
   let matchedKat = null;
-  for (let i = 0; i < katList.length; i++) {
-    const kn = katList[i].nama.toLowerCase();
-    if (t.includes(kn)) {
-      matchedKat = katList[i];
+  const sortedKats = katList
+    .filter((k) => k.nama)
+    .slice()
+    .sort((a, b) => b.nama.length - a.nama.length);
+  for (let i = 0; i < sortedKats.length; i++) {
+    const kn = sortedKats[i].nama.toLowerCase();
+    // Abaikan kata umum "transaksi" kecuali disebut langsung setelah "kategori"
+    if (kn === "transaksi" && !/\bkategori\s+transaksi\b/.test(t)) continue;
+    const escKn = kn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const rx = new RegExp("(?:^|\\s|[^a-z0-9])" + escKn + "(?:$|\\s|[^a-z0-9])");
+    if (rx.test(t)) {
+      matchedKat = sortedKats[i];
       break;
     }
   }
